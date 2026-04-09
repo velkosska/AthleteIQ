@@ -1,0 +1,112 @@
+============================================================
+AthleteIQ — Model Results Summary
+============================================================
+
+EVALUATION APPROACH
+Two validation methods used:
+  1. Stratified K-Fold CV — standard ML evaluation
+  2. Temporal Hold-Out — train 2004-2018, test 2019-2024
+     This is the honest evaluation for time-series data.
+     If temporal AUC is close to CV AUC, the model
+     generalizes to unseen future seasons without leakage.
+
+NOTE ON TARGET VARIABLE
+  high_risk = 1 if ACWR > 1.3 (Murray et al. 2017)
+  ACWR is excluded from features to avoid circularity.
+  Model predicts risk from raw match actions + schedule context.
+============================================================
+
+CROSS-VALIDATION RESULTS
+----------------------------------------
+
+Logistic Regression
+  ROC-AUC:           0.8670
+  Average Precision: 0.7355
+  Brier Score:       0.1501
+              precision    recall  f1-score   support
+
+    Low Risk       0.87      0.75      0.81     21976
+   High Risk       0.64      0.80      0.71     12129
+
+    accuracy                           0.77     34105
+   macro avg       0.76      0.78      0.76     34105
+weighted avg       0.79      0.77      0.77     34105
+
+
+Random Forest
+  ROC-AUC:           0.9131
+  Average Precision: 0.8052
+  Brier Score:       0.1220
+              precision    recall  f1-score   support
+
+    Low Risk       0.95      0.79      0.86     21976
+   High Risk       0.71      0.92      0.80     12129
+
+    accuracy                           0.84     34105
+   macro avg       0.83      0.86      0.83     34105
+weighted avg       0.86      0.84      0.84     34105
+
+
+XGBoost
+  ROC-AUC:           0.9187
+  Average Precision: 0.8305
+  Brier Score:       0.1173
+              precision    recall  f1-score   support
+
+    Low Risk       0.97      0.77      0.85     21976
+   High Risk       0.69      0.95      0.80     12129
+
+    accuracy                           0.83     34105
+   macro avg       0.83      0.86      0.83     34105
+weighted avg       0.87      0.83      0.84     34105
+
+
+TEMPORAL HOLD-OUT RESULTS (2019-2024)
+----------------------------------------
+
+Logistic Regression
+  ROC-AUC:           0.8761
+  Average Precision: 0.8439
+  Brier Score:       0.1557
+              precision    recall  f1-score   support
+
+    Low Risk       0.84      0.70      0.76      1092
+   High Risk       0.69      0.83      0.75       859
+
+    accuracy                           0.76      1951
+   macro avg       0.76      0.77      0.76      1951
+weighted avg       0.77      0.76      0.76      1951
+
+
+Random Forest
+  ROC-AUC:           0.8928
+  Average Precision: 0.8395
+  Brier Score:       0.1351
+              precision    recall  f1-score   support
+
+    Low Risk       0.88      0.77      0.82      1092
+   High Risk       0.74      0.87      0.80       859
+
+    accuracy                           0.81      1951
+   macro avg       0.81      0.82      0.81      1951
+weighted avg       0.82      0.81      0.81      1951
+
+
+XGBoost
+  ROC-AUC:           0.9054
+  Average Precision: 0.8719
+  Brier Score:       0.1465
+              precision    recall  f1-score   support
+
+    Low Risk       0.97      0.64      0.77      1092
+   High Risk       0.68      0.97      0.80       859
+
+    accuracy                           0.78      1951
+   macro avg       0.82      0.80      0.78      1951
+weighted avg       0.84      0.78      0.78      1951
+
+
+LEAKAGE CHECK
+  Logistic Regression: CV=0.8670 | Temporal=0.8761 | Delta=-0.0091 | PASS (< 0.05 drop)
+  Random Forest: CV=0.9131 | Temporal=0.8928 | Delta=+0.0203 | PASS (< 0.05 drop)
+  XGBoost: CV=0.9187 | Temporal=0.9054 | Delta=+0.0132 | PASS (< 0.05 drop)

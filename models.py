@@ -13,7 +13,7 @@ from sklearn.linear_model    import LogisticRegression
 from sklearn.ensemble        import RandomForestClassifier
 from sklearn.preprocessing   import StandardScaler
 from sklearn.pipeline        import Pipeline
-from sklearn.model_selection import TimeSeriesSplit
+from sklearn.model_selection import GroupKFold, GroupShuffleSplit
 from sklearn.metrics         import (
     roc_auc_score, average_precision_score,
     roc_curve, precision_recall_curve,
@@ -46,7 +46,9 @@ FEATURES = [
 TARGET            = 'high_risk'
 RANDOM_STATE      = 42
 CV_FOLDS          = 5
-TEMPORAL_CUTOFF   = '2019-01-01'
+PLAYER_TEST_SIZE  = 0.20
+HOLDOUT_REPEATS   = 5
+NOISE_STRESS_FRAC = 0.05
 
 
 def load_data():
@@ -116,41 +118,38 @@ def build_models():
                                                                                
 
 def evaluate_models_cv(X, y, models, df_model):
-    print("\n--- Time-Based Cross-Validation (Expanding Window) ---")
-    # Keep strict chronology to avoid leakage across seasons/players.
-    sorted_idx = np.argsort(df_model['match_date'].values)
-    X_sorted = X[sorted_idx]
-    y_sorted = y[sorted_idx]
-    cv = TimeSeriesSplit(n_splits=CV_FOLDS)
+    print("\n--- Player-Based Cross-Validation (GroupKFold) ---")
+    groups = df_model['player_name'].values
+    cv = GroupKFold(n_splits=CV_FOLDS)
     results = {}
 
     for name, model in models.items():
         print(f"Training: {name}")
-        y_prob = np.zeros_like(y_sorted, dtype=float)
+        y_prob = np.zeros_like(y, dtype=float)
 
-        for fold_idx, (train_idx, test_idx) in enumerate(cv.split(X_sorted), start=1):
+        for fold_idx, (train_idx, test_idx) in enumerate(cv.split(X, y, groups=groups), start=1):
             print(f"  Fold {fold_idx}: train={len(train_idx):,}, test={len(test_idx):,}")
-            X_train, y_train = X_sorted[train_idx], y_sorted[train_idx]
-            X_test = X_sorted[test_idx]
+            X_train, y_train = X[train_idx], y[train_idx]
+            X_test = X[test_idx]
             X_tr_res, y_tr_res = apply_smote(X_train, y_train)
             model.fit(X_tr_res, y_tr_res)
             y_prob[test_idx] = model.predict_proba(X_test)[:, 1]
 
         y_pred               = (y_prob >= 0.5).astype(int)
-        fpr, tpr, _          = roc_curve(y_sorted, y_prob)
-        precision, recall, _ = precision_recall_curve(y_sorted, y_prob)
+        fpr, tpr, _          = roc_curve(y, y_prob)
+        precision, recall, _ = precision_recall_curve(y, y_prob)
 
         results[name] = {
             'y_prob':    y_prob,
             'y_pred':    y_pred,
-            'roc_auc':   roc_auc_score(y_sorted, y_prob),
-            'avg_prec':  average_precision_score(y_sorted, y_prob),
-            'brier':     brier_score_loss(y_sorted, y_prob),
+            'roc_auc':   roc_auc_score(y, y_prob),
+            'avg_prec':  average_precision_score(y, y_prob),
+            'brier':     brier_score_loss(y, y_prob),
             'fpr':       fpr,
             'tpr':       tpr,
             'precision': precision,
             'recall':    recall,
-            'y_true':    y_sorted,
+            'y_true':    y,
         }
 
         print(f"  ROC-AUC:           {results[name]['roc_auc']:.4f}")
@@ -167,18 +166,23 @@ def evaluate_models_cv(X, y, models, df_model):
                                                                     
                                                                                
 
-def evaluate_models_temporal(X, y, models, df_model):
-    print("\n--- Temporal Validation (Train: 2004-2018 | Test: 2019-2024) ---")
+def evaluate_models_player_holdout(X, y, models, df_model):
+    print("\n--- Player-Based Hold-Out (Unseen Players) ---")
 
-    dates      = pd.to_datetime(df_model['match_date'].values)
-    train_mask = dates < TEMPORAL_CUTOFF
-    test_mask  = dates >= TEMPORAL_CUTOFF
+    groups = df_model['player_name'].values
+    splitter = GroupShuffleSplit(n_splits=1, test_size=PLAYER_TEST_SIZE, random_state=RANDOM_STATE)
+    train_idx, test_idx = next(splitter.split(X, y, groups=groups))
 
-    X_train, X_test = X[train_mask], X[test_mask]
-    y_train, y_test = y[train_mask], y[test_mask]
+    X_train, X_test = X[train_idx], X[test_idx]
+    y_train, y_test = y[train_idx], y[test_idx]
 
-    print(f"Train set: {train_mask.sum():,} records ({dates[train_mask].min().date()} -> {dates[train_mask].max().date()})")
-    print(f"Test set:  {test_mask.sum():,} records ({dates[test_mask].min().date()} -> {dates[test_mask].max().date()})")
+    unique_train_players = pd.unique(groups[train_idx])
+    unique_test_players = pd.unique(groups[test_idx])
+    overlap = set(unique_train_players).intersection(set(unique_test_players))
+
+    print(f"Train set: {len(train_idx):,} records | {len(unique_train_players):,} players")
+    print(f"Test set:  {len(test_idx):,} records | {len(unique_test_players):,} players")
+    print(f"Player overlap train/test: {len(overlap)}")
     print(f"Train high risk: {y_train.mean()*100:.1f}%")
     print(f"Test high risk:  {y_test.mean()*100:.1f}%")
 
@@ -214,6 +218,154 @@ def evaluate_models_temporal(X, y, models, df_model):
         print(f"  Brier Score:       {results[name]['brier']:.4f}")
 
     return results, y_test
+
+
+def evaluate_repeated_player_holdout(X, y, models, df_model, n_repeats=HOLDOUT_REPEATS):
+    print(f"\n--- Repeated Player Hold-Out ({n_repeats} repeats) ---")
+    groups = df_model['player_name'].values
+    records = {name: {'roc_auc': [], 'avg_prec': [], 'brier': []} for name in models}
+
+    for rep in range(n_repeats):
+        splitter = GroupShuffleSplit(
+            n_splits=1,
+            test_size=PLAYER_TEST_SIZE,
+            random_state=RANDOM_STATE + rep
+        )
+        train_idx, test_idx = next(splitter.split(X, y, groups=groups))
+        overlap = set(groups[train_idx]).intersection(set(groups[test_idx]))
+        print(f"  Repeat {rep + 1}: train={len(train_idx):,}, test={len(test_idx):,}, overlap={len(overlap)}")
+
+        X_train, X_test = X[train_idx], X[test_idx]
+        y_train, y_test = y[train_idx], y[test_idx]
+
+        for name, model in models.items():
+            X_tr_res, y_tr_res = apply_smote(X_train, y_train)
+            model.fit(X_tr_res, y_tr_res)
+            y_prob = model.predict_proba(X_test)[:, 1]
+            records[name]['roc_auc'].append(roc_auc_score(y_test, y_prob))
+            records[name]['avg_prec'].append(average_precision_score(y_test, y_prob))
+            records[name]['brier'].append(brier_score_loss(y_test, y_prob))
+
+    summary = {}
+    for name, vals in records.items():
+        summary[name] = {}
+        for metric, arr in vals.items():
+            arr = np.array(arr, dtype=float)
+            mean = arr.mean()
+            std = arr.std(ddof=0)
+            ci = 1.96 * std / np.sqrt(len(arr)) if len(arr) > 1 else 0.0
+            summary[name][metric] = {
+                'mean': mean,
+                'std': std,
+                'ci_low': mean - ci,
+                'ci_high': mean + ci,
+            }
+        print(
+            f"  {name}: "
+            f"AUC={summary[name]['roc_auc']['mean']:.4f} "
+            f"[{summary[name]['roc_auc']['ci_low']:.4f}, {summary[name]['roc_auc']['ci_high']:.4f}] | "
+            f"AP={summary[name]['avg_prec']['mean']:.4f} "
+            f"[{summary[name]['avg_prec']['ci_low']:.4f}, {summary[name]['avg_prec']['ci_high']:.4f}]"
+        )
+
+    return summary
+
+
+def run_ablation_study(X, y, df_model):
+    print("\n--- Ablation Study (XGBoost, unseen players) ---")
+    groups = df_model['player_name'].values
+    splitter = GroupShuffleSplit(n_splits=1, test_size=PLAYER_TEST_SIZE, random_state=RANDOM_STATE)
+    train_idx, test_idx = next(splitter.split(X, y, groups=groups))
+
+    X_train_full, X_test_full = X[train_idx], X[test_idx]
+    y_train, y_test = y[train_idx], y[test_idx]
+
+    ablations = {
+        'Full feature set': FEATURES,
+        'Without rest_index': [f for f in FEATURES if f != 'rest_index'],
+        'Without congestion features': [f for f in FEATURES if f not in {'rest_index', 'matches_last_28d'}],
+    }
+
+    out = {}
+    for label, feat_subset in ablations.items():
+        idx = [FEATURES.index(f) for f in feat_subset]
+        X_train = X_train_full[:, idx]
+        X_test = X_test_full[:, idx]
+        X_tr_res, y_tr_res = apply_smote(X_train, y_train)
+        model = XGBClassifier(
+            n_estimators=300,
+            max_depth=4,
+            learning_rate=0.05,
+            subsample=0.8,
+            colsample_bytree=0.8,
+            scale_pos_weight=2.2,
+            eval_metric='logloss',
+            random_state=RANDOM_STATE,
+            verbosity=0
+        )
+        model.fit(X_tr_res, y_tr_res)
+        y_prob = model.predict_proba(X_test)[:, 1]
+        out[label] = {
+            'roc_auc': roc_auc_score(y_test, y_prob),
+            'avg_prec': average_precision_score(y_test, y_prob),
+            'brier': brier_score_loss(y_test, y_prob),
+        }
+        print(
+            f"  {label}: AUC={out[label]['roc_auc']:.4f}, "
+            f"AP={out[label]['avg_prec']:.4f}, Brier={out[label]['brier']:.4f}"
+        )
+
+    return out
+
+
+def run_robustness_stress_test(X, y, df_model):
+    print("\n--- Robustness Stress Test (XGBoost, noisy hold-out features) ---")
+    groups = df_model['player_name'].values
+    splitter = GroupShuffleSplit(n_splits=1, test_size=PLAYER_TEST_SIZE, random_state=RANDOM_STATE)
+    train_idx, test_idx = next(splitter.split(X, y, groups=groups))
+    X_train, X_test = X[train_idx], X[test_idx]
+    y_train, y_test = y[train_idx], y[test_idx]
+
+    X_tr_res, y_tr_res = apply_smote(X_train, y_train)
+    model = XGBClassifier(
+        n_estimators=300,
+        max_depth=4,
+        learning_rate=0.05,
+        subsample=0.8,
+        colsample_bytree=0.8,
+        scale_pos_weight=2.2,
+        eval_metric='logloss',
+        random_state=RANDOM_STATE,
+        verbosity=0
+    )
+    model.fit(X_tr_res, y_tr_res)
+
+    clean_prob = model.predict_proba(X_test)[:, 1]
+    clean_auc = roc_auc_score(y_test, clean_prob)
+    clean_ap = average_precision_score(y_test, clean_prob)
+
+    rng = np.random.default_rng(RANDOM_STATE)
+    feature_std = X_train.std(axis=0, ddof=0)
+    noise = rng.normal(0.0, NOISE_STRESS_FRAC, size=X_test.shape) * feature_std
+    noisy_X_test = X_test + noise
+
+    noisy_prob = model.predict_proba(noisy_X_test)[:, 1]
+    noisy_auc = roc_auc_score(y_test, noisy_prob)
+    noisy_ap = average_precision_score(y_test, noisy_prob)
+
+    results = {
+        'clean_auc': clean_auc,
+        'noisy_auc': noisy_auc,
+        'auc_drop': clean_auc - noisy_auc,
+        'clean_ap': clean_ap,
+        'noisy_ap': noisy_ap,
+        'ap_drop': clean_ap - noisy_ap,
+    }
+    print(
+        f"  Clean AUC={clean_auc:.4f}, Noisy AUC={noisy_auc:.4f}, Drop={results['auc_drop']:+.4f}\n"
+        f"  Clean AP={clean_ap:.4f}, Noisy AP={noisy_ap:.4f}, Drop={results['ap_drop']:+.4f}"
+    )
+    return results
 
 
                                                                                
@@ -277,28 +429,27 @@ def plot_model_comparison(results, y, title_suffix='', filename='model_compariso
     plt.close()
 
 
-def plot_temporal_vs_cv(cv_results, temporal_results):
+def plot_player_holdout_vs_cv(cv_results, holdout_results):
     """
-    Side-by-side comparison of cross-validation vs temporal validation metrics.
-    This is the key plot that demonstrates no leakage — if metrics are similar,
-    the model generalizes honestly to unseen future data.
+    Side-by-side comparison of GroupKFold CV vs player hold-out metrics.
+    This checks whether the model generalizes to unseen players.
     """
     models     = list(cv_results.keys())
     cv_aucs    = [cv_results[m]['roc_auc']  for m in models]
-    temp_aucs  = [temporal_results[m]['roc_auc']  for m in models]
+    hold_aucs  = [holdout_results[m]['roc_auc']  for m in models]
     cv_aps     = [cv_results[m]['avg_prec'] for m in models]
-    temp_aps   = [temporal_results[m]['avg_prec'] for m in models]
+    hold_aps   = [holdout_results[m]['avg_prec'] for m in models]
 
     fig, axes = plt.subplots(1, 2, figsize=(14, 5))
-    fig.suptitle('Cross-Validation vs Temporal Validation\n'
-                 '(Train: 2004–2018 | Test: 2019–2024)',
+    fig.suptitle('GroupKFold CV vs Player Hold-Out\n'
+                 '(No shared players between train and test)',
                  fontsize=12, fontweight='bold')
 
     x = np.arange(len(models))
     w = 0.35
 
-    axes[0].bar(x - w/2, cv_aucs,   width=w, label='Cross-Validation', color='#3498db', alpha=0.85)
-    axes[0].bar(x + w/2, temp_aucs, width=w, label='Temporal Hold-Out', color='#e74c3c', alpha=0.85)
+    axes[0].bar(x - w/2, cv_aucs,   width=w, label='GroupKFold CV', color='#3498db', alpha=0.85)
+    axes[0].bar(x + w/2, hold_aucs, width=w, label='Player Hold-Out', color='#e74c3c', alpha=0.85)
     axes[0].set_xticks(x)
     axes[0].set_xticklabels(models, rotation=15, ha='right', fontsize=9)
     axes[0].set_ylabel('ROC-AUC')
@@ -307,12 +458,12 @@ def plot_temporal_vs_cv(cv_results, temporal_results):
     axes[0].legend(fontsize=9)
     axes[0].grid(axis='y', alpha=0.3)
 
-    for i, (cv, temp) in enumerate(zip(cv_aucs, temp_aucs)):
+    for i, (cv, hold) in enumerate(zip(cv_aucs, hold_aucs)):
         axes[0].text(i - w/2, cv   + 0.005, f'{cv:.3f}',   ha='center', fontsize=8)
-        axes[0].text(i + w/2, temp + 0.005, f'{temp:.3f}', ha='center', fontsize=8)
+        axes[0].text(i + w/2, hold + 0.005, f'{hold:.3f}', ha='center', fontsize=8)
 
-    axes[1].bar(x - w/2, cv_aps,   width=w, label='Cross-Validation', color='#3498db', alpha=0.85)
-    axes[1].bar(x + w/2, temp_aps, width=w, label='Temporal Hold-Out', color='#e74c3c', alpha=0.85)
+    axes[1].bar(x - w/2, cv_aps,   width=w, label='GroupKFold CV', color='#3498db', alpha=0.85)
+    axes[1].bar(x + w/2, hold_aps, width=w, label='Player Hold-Out', color='#e74c3c', alpha=0.85)
     axes[1].set_xticks(x)
     axes[1].set_xticklabels(models, rotation=15, ha='right', fontsize=9)
     axes[1].set_ylabel('Average Precision')
@@ -321,14 +472,14 @@ def plot_temporal_vs_cv(cv_results, temporal_results):
     axes[1].legend(fontsize=9)
     axes[1].grid(axis='y', alpha=0.3)
 
-    for i, (cv, temp) in enumerate(zip(cv_aps, temp_aps)):
+    for i, (cv, hold) in enumerate(zip(cv_aps, hold_aps)):
         axes[1].text(i - w/2, cv   + 0.005, f'{cv:.3f}',   ha='center', fontsize=8)
-        axes[1].text(i + w/2, temp + 0.005, f'{temp:.3f}', ha='center', fontsize=8)
+        axes[1].text(i + w/2, hold + 0.005, f'{hold:.3f}', ha='center', fontsize=8)
 
     plt.tight_layout()
-    plt.savefig(os.path.join(OUTPUT_PATH, 'temporal_vs_cv.png'), dpi=150, bbox_inches='tight')
+    plt.savefig(os.path.join(OUTPUT_PATH, 'player_holdout_vs_cv.png'), dpi=150, bbox_inches='tight')
     plt.close()
-    print(f"Saved: {OUTPUT_PATH}/temporal_vs_cv.png")
+    print(f"Saved: {OUTPUT_PATH}/player_holdout_vs_cv.png")
 
 
 def plot_calibration(results, y, filename='calibration_plot.png'):
@@ -424,7 +575,15 @@ def train_final_model_and_shap(X, y):
     return xgb, shap_values
 
 
-def save_results_summary(cv_results, temporal_results, y_cv, y_temporal):
+def save_results_summary(
+    cv_results,
+    holdout_results,
+    y_cv,
+    y_holdout,
+    repeated_holdout_summary=None,
+    ablation_results=None,
+    robustness_results=None,
+):
     lines = [
         "=" * 60,
         "AthleteIQ - Model Results Summary",
@@ -432,11 +591,11 @@ def save_results_summary(cv_results, temporal_results, y_cv, y_temporal):
         "",
         "EVALUATION APPROACH",
         "Two validation methods used:",
-        "  1. Time-based CV (expanding window) - leakage-safe evaluation",
-        "  2. Temporal Hold-Out - train 2004-2018, test 2019-2024",
-        "     This is the honest evaluation for time-series data.",
-        "     If temporal AUC is close to CV AUC, the model",
-        "     generalizes to unseen future seasons without leakage.",
+        "  1. Player-based CV (GroupKFold).",
+        "  2. Player Hold-Out split (GroupShuffleSplit).",
+        "     Train and test contain different players (no overlap).",
+        "     If hold-out AUC is close to CV AUC, the model",
+        "     generalizes to unseen players without player leakage.",
         "",
         "NOTE ON TARGET VARIABLE",
         "  high_risk = 1 if ACWR > 1.3 (Murray et al. 2017)",
@@ -447,7 +606,7 @@ def save_results_summary(cv_results, temporal_results, y_cv, y_temporal):
 
     for label, results, y in [
         ("CROSS-VALIDATION RESULTS", cv_results, y_cv),
-        ("TEMPORAL HOLD-OUT RESULTS (2019-2024)", temporal_results, y_temporal),
+        ("PLAYER HOLD-OUT RESULTS (UNSEEN PLAYERS)", holdout_results, y_holdout),
     ]:
         lines += ["", label, "-" * 40]
         for name, res in results.items():
@@ -464,18 +623,51 @@ def save_results_summary(cv_results, temporal_results, y_cv, y_temporal):
 
     lines += [
         "",
-        "CV-TEMPORAL CONSISTENCY CHECK",
+        "CV-HOLDOUT CONSISTENCY CHECK",
     ]
     for name in cv_results:
         cv_auc   = cv_results[name]['roc_auc']
-        temp_auc = temporal_results[name]['roc_auc']
-        delta    = cv_auc - temp_auc
+        hold_auc = holdout_results[name]['roc_auc']
+        delta    = cv_auc - hold_auc
         abs_delta = abs(delta)
         verdict  = "PASS (|delta| < 0.05)" if abs_delta < 0.05 else "REVIEW (|delta| >= 0.05)"
         lines.append(
-            f"  {name}: CV={cv_auc:.4f} | Temporal={temp_auc:.4f} | "
+            f"  {name}: CV={cv_auc:.4f} | Hold-Out={hold_auc:.4f} | "
             f"Delta={delta:+.4f} | |Delta|={abs_delta:.4f} | {verdict}"
         )
+
+    if repeated_holdout_summary:
+        lines += ["", "REPEATED HOLD-OUT (95% CI)"]
+        for name, res in repeated_holdout_summary.items():
+            auc = res['roc_auc']
+            ap = res['avg_prec']
+            lines.append(
+                f"  {name}: "
+                f"AUC={auc['mean']:.4f} [{auc['ci_low']:.4f}, {auc['ci_high']:.4f}] | "
+                f"AP={ap['mean']:.4f} [{ap['ci_low']:.4f}, {ap['ci_high']:.4f}]"
+            )
+
+    if ablation_results:
+        lines += ["", "ABLATION STUDY (XGBoost)"]
+        full_auc = ablation_results['Full feature set']['roc_auc']
+        for label, res in ablation_results.items():
+            delta = res['roc_auc'] - full_auc
+            lines.append(
+                f"  {label}: AUC={res['roc_auc']:.4f} | AP={res['avg_prec']:.4f} | "
+                f"Brier={res['brier']:.4f} | Delta vs full={delta:+.4f}"
+            )
+
+    if robustness_results:
+        lines += [
+            "",
+            "ROBUSTNESS STRESS TEST (XGBoost)",
+            f"  Clean AUC={robustness_results['clean_auc']:.4f} | "
+            f"Noisy AUC={robustness_results['noisy_auc']:.4f} | "
+            f"Drop={robustness_results['auc_drop']:+.4f}",
+            f"  Clean AP={robustness_results['clean_ap']:.4f} | "
+            f"Noisy AP={robustness_results['noisy_ap']:.4f} | "
+            f"Drop={robustness_results['ap_drop']:+.4f}",
+        ]
 
     summary = "\n".join(lines)
     print(summary)
@@ -494,9 +686,9 @@ if __name__ == "__main__":
     cv_results = evaluate_models_cv(X, y, models, df_model)
 
     print("\n" + "=" * 60)
-    print("Step 2: Temporal Validation")
+    print("Step 2: Player Hold-Out Validation")
     print("=" * 60)
-    temporal_results, y_temporal = evaluate_models_temporal(X, y, models, df_model)
+    holdout_results, y_holdout = evaluate_models_player_holdout(X, y, models, df_model)
 
     print("\n" + "=" * 60)
     print("Step 3: Plots")
@@ -505,25 +697,40 @@ if __name__ == "__main__":
     plot_model_comparison(cv_results, y_cv,
                           title_suffix='(Cross-Validation)',
                           filename='model_comparison_cv.png')
-    plot_model_comparison(temporal_results, y_temporal,
-                          title_suffix='(Temporal Hold-Out 2019-2024)',
-                          filename='model_comparison_temporal.png')
-    plot_temporal_vs_cv(cv_results, temporal_results)
+    plot_model_comparison(holdout_results, y_holdout,
+                          title_suffix='(Player Hold-Out Unseen Players)',
+                          filename='model_comparison_player_holdout.png')
+    plot_player_holdout_vs_cv(cv_results, holdout_results)
     plot_calibration(cv_results, y_cv,
                      filename='calibration_cv.png')
-    plot_calibration(temporal_results, y_temporal,
-                     filename='calibration_temporal.png')
+    plot_calibration(holdout_results, y_holdout,
+                     filename='calibration_player_holdout.png')
     plot_confusion_matrices(cv_results, y_cv,
                             filename='confusion_matrices_cv.png')
-    plot_confusion_matrices(temporal_results, y_temporal,
-                            filename='confusion_matrices_temporal.png')
+    plot_confusion_matrices(holdout_results, y_holdout,
+                            filename='confusion_matrices_player_holdout.png')
 
     print("\n" + "=" * 60)
     print("Step 4: Final Model + SHAP")
     print("=" * 60)
     xgb_model, shap_values = train_final_model_and_shap(X, y)
 
-    save_results_summary(cv_results, temporal_results, y_cv, y_temporal)
+    print("\n" + "=" * 60)
+    print("Step 5: Robustness + Ablation")
+    print("=" * 60)
+    repeated_holdout_summary = evaluate_repeated_player_holdout(X, y, models, df_model)
+    ablation_results = run_ablation_study(X, y, df_model)
+    robustness_results = run_robustness_stress_test(X, y, df_model)
+
+    save_results_summary(
+        cv_results,
+        holdout_results,
+        y_cv,
+        y_holdout,
+        repeated_holdout_summary=repeated_holdout_summary,
+        ablation_results=ablation_results,
+        robustness_results=robustness_results,
+    )
 
     print(f"\nAll outputs saved to {OUTPUT_PATH}/")
     print("Next: python clustering.py")

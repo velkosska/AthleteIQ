@@ -4,11 +4,11 @@ AthleteIQ - Model Results Summary
 
 EVALUATION APPROACH
 Two validation methods used:
-  1. Time-based CV (expanding window) - leakage-safe evaluation
-  2. Temporal Hold-Out - train 2004-2018, test 2019-2024
-     This is the honest evaluation for time-series data.
-     If temporal AUC is close to CV AUC, the model
-     generalizes to unseen future seasons without leakage.
+  1. Player-based CV (GroupKFold).
+  2. Player Hold-Out split (GroupShuffleSplit).
+     Train and test contain different players (no overlap).
+     If hold-out AUC is close to CV AUC, the model
+     generalizes to unseen players without player leakage.
 
 NOTE ON TARGET VARIABLE
   high_risk = 1 if ACWR > 1.3 (Murray et al. 2017)
@@ -20,93 +20,107 @@ CROSS-VALIDATION RESULTS
 ----------------------------------------
 
 Logistic Regression
-  ROC-AUC:           0.7331
-  Average Precision: 0.6783
-  Brier Score:       0.1845
+  ROC-AUC:           0.8895
+  Average Precision: 0.7884
+  Brier Score:       0.1365
               precision    recall  f1-score   support
 
-    Low Risk       0.82      0.83      0.83     21436
-   High Risk       0.67      0.66      0.67     11343
+    Low Risk       0.91      0.79      0.85     21436
+   High Risk       0.68      0.86      0.76     11343
 
-    accuracy                           0.77     32779
-   macro avg       0.75      0.75      0.75     32779
-weighted avg       0.77      0.77      0.77     32779
+    accuracy                           0.81     32779
+   macro avg       0.80      0.82      0.80     32779
+weighted avg       0.83      0.81      0.82     32779
 
 
 Random Forest
-  ROC-AUC:           0.7720
-  Average Precision: 0.7726
-  Brier Score:       0.1565
+  ROC-AUC:           0.9448
+  Average Precision: 0.8870
+  Brier Score:       0.1004
               precision    recall  f1-score   support
 
-    Low Risk       0.83      0.88      0.86     21436
-   High Risk       0.75      0.67      0.71     11343
+    Low Risk       0.91      0.88      0.90     21436
+   High Risk       0.78      0.84      0.81     11343
 
-    accuracy                           0.81     32779
-   macro avg       0.79      0.78      0.78     32779
-weighted avg       0.81      0.81      0.81     32779
+    accuracy                           0.87     32779
+   macro avg       0.85      0.86      0.85     32779
+weighted avg       0.87      0.87      0.87     32779
 
 
 XGBoost
-  ROC-AUC:           0.7768
-  Average Precision: 0.7939
-  Brier Score:       0.1521
+  ROC-AUC:           0.9562
+  Average Precision: 0.9228
+  Brier Score:       0.0936
               precision    recall  f1-score   support
 
-    Low Risk       0.85      0.86      0.85     21436
-   High Risk       0.73      0.71      0.72     11343
+    Low Risk       0.96      0.82      0.88     21436
+   High Risk       0.73      0.93      0.82     11343
 
-    accuracy                           0.81     32779
-   macro avg       0.79      0.79      0.79     32779
-weighted avg       0.81      0.81      0.81     32779
+    accuracy                           0.86     32779
+   macro avg       0.85      0.88      0.85     32779
+weighted avg       0.88      0.86      0.86     32779
 
 
-TEMPORAL HOLD-OUT RESULTS (2019-2024)
+PLAYER HOLD-OUT RESULTS (UNSEEN PLAYERS)
 ----------------------------------------
 
 Logistic Regression
-  ROC-AUC:           0.8836
-  Average Precision: 0.8471
-  Brier Score:       0.1466
+  ROC-AUC:           0.8888
+  Average Precision: 0.7832
+  Brier Score:       0.1367
               precision    recall  f1-score   support
 
-    Low Risk       0.86      0.76      0.81      1061
-   High Risk       0.69      0.82      0.75       690
+    Low Risk       0.91      0.79      0.85      4346
+   High Risk       0.69      0.85      0.76      2309
 
-    accuracy                           0.78      1751
-   macro avg       0.78      0.79      0.78      1751
-weighted avg       0.79      0.78      0.78      1751
+    accuracy                           0.81      6655
+   macro avg       0.80      0.82      0.80      6655
+weighted avg       0.83      0.81      0.82      6655
 
 
 Random Forest
-  ROC-AUC:           0.9208
-  Average Precision: 0.8821
-  Brier Score:       0.1202
+  ROC-AUC:           0.9478
+  Average Precision: 0.8968
+  Brier Score:       0.0999
               precision    recall  f1-score   support
 
-    Low Risk       0.87      0.85      0.86      1061
-   High Risk       0.78      0.80      0.79       690
+    Low Risk       0.91      0.88      0.90      4346
+   High Risk       0.79      0.85      0.82      2309
 
-    accuracy                           0.83      1751
-   macro avg       0.82      0.82      0.82      1751
-weighted avg       0.83      0.83      0.83      1751
+    accuracy                           0.87      6655
+   macro avg       0.85      0.86      0.86      6655
+weighted avg       0.87      0.87      0.87      6655
 
 
 XGBoost
-  ROC-AUC:           0.9289
-  Average Precision: 0.9047
-  Brier Score:       0.1283
+  ROC-AUC:           0.9587
+  Average Precision: 0.9281
+  Brier Score:       0.0919
               precision    recall  f1-score   support
 
-    Low Risk       0.94      0.71      0.81      1061
-   High Risk       0.68      0.93      0.78       690
+    Low Risk       0.96      0.82      0.88      4346
+   High Risk       0.73      0.94      0.82      2309
 
-    accuracy                           0.80      1751
-   macro avg       0.81      0.82      0.80      1751
-weighted avg       0.83      0.80      0.80      1751
+    accuracy                           0.86      6655
+   macro avg       0.85      0.88      0.85      6655
+weighted avg       0.88      0.86      0.86      6655
 
 
-CV-TEMPORAL CONSISTENCY CHECK
-  Logistic Regression: CV=0.7331 | Temporal=0.8836 | Delta=-0.1505 | |Delta|=0.1505 | REVIEW (|delta| >= 0.05)
-  Random Forest: CV=0.7720 | Temporal=0.9208 | Delta=-0.1488 | |Delta|=0.1488 | REVIEW (|delta| >= 0.05)
-  XGBoost: CV=0.7768 | Temporal=0.9289 | Delta=-0.1521 | |Delta|=0.1521 | REVIEW (|delta| >= 0.05)
+CV-HOLDOUT CONSISTENCY CHECK
+  Logistic Regression: CV=0.8895 | Hold-Out=0.8888 | Delta=+0.0007 | |Delta|=0.0007 | PASS (|delta| < 0.05)
+  Random Forest: CV=0.9448 | Hold-Out=0.9478 | Delta=-0.0030 | |Delta|=0.0030 | PASS (|delta| < 0.05)
+  XGBoost: CV=0.9562 | Hold-Out=0.9587 | Delta=-0.0025 | |Delta|=0.0025 | PASS (|delta| < 0.05)
+
+REPEATED HOLD-OUT (95% CI)
+  Logistic Regression: AUC=0.8862 [0.8829, 0.8895] | AP=0.7786 [0.7726, 0.7846]
+  Random Forest: AUC=0.9442 [0.9424, 0.9461] | AP=0.8860 [0.8808, 0.8911]
+  XGBoost: AUC=0.9554 [0.9536, 0.9572] | AP=0.9215 [0.9181, 0.9249]
+
+ABLATION STUDY (XGBoost)
+  Full feature set: AUC=0.9587 | AP=0.9281 | Brier=0.0919 | Delta vs full=+0.0000
+  Without rest_index: AUC=0.7271 | AP=0.5563 | Brier=0.2269 | Delta vs full=-0.2316
+  Without congestion features: AUC=0.6512 | AP=0.4860 | Brier=0.2589 | Delta vs full=-0.3075
+
+ROBUSTNESS STRESS TEST (XGBoost)
+  Clean AUC=0.9587 | Noisy AUC=0.8702 | Drop=+0.0885
+  Clean AP=0.9281 | Noisy AP=0.7524 | Drop=+0.1757

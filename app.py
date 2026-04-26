@@ -754,7 +754,7 @@ def main():
         st.markdown('<div class="section-title">Featured demo</div>', unsafe_allow_html=True)
         featured_labels = ["Manual selection"] + [p["label"] for p in FEATURED_DEMO_PLAYERS]
         featured_choice = st.selectbox(
-            "",
+            "Featured demo selector",
             featured_labels,
             index=0,
             label_visibility="collapsed",
@@ -778,7 +778,7 @@ def main():
         default_player = featured_player if featured_player in all_players else all_players[0]
         player_index = all_players.index(default_player)
         player_name = st.selectbox(
-            "",
+            "Player selector",
             all_players,
             index=player_index,
             label_visibility="collapsed"
@@ -800,7 +800,7 @@ def main():
         default_season = featured_season if (featured_season in player_seasons) else player_seasons[-1]
         season_index = player_seasons.index(default_season)
         season = st.selectbox(
-            " ",
+            "Season selector",
             player_seasons,
             index=season_index,
             label_visibility="collapsed"
@@ -989,7 +989,7 @@ def main():
 
         if 'acwr' in player_df.columns:
             fig = plot_acwr_timeline(player_df)
-            st.pyplot(fig, use_container_width=True)
+            st.pyplot(fig, width='stretch')
             plt.close()
 
         st.markdown("<div style='margin-top:24px;'></div>", unsafe_allow_html=True)
@@ -1009,7 +1009,7 @@ def main():
             .reset_index(drop=True)
         )
 
-        st.dataframe(log_df, use_container_width=True, height=280)
+        st.dataframe(log_df, width='stretch', height=280)
 
     with tab2:
         st.markdown("<div style='margin-top:16px;'></div>", unsafe_allow_html=True)
@@ -1029,7 +1029,7 @@ def main():
             feat_df['Season Avg'] = [avg_df[f] for f in FEATURES]
             feat_df['vs Avg']     = (feat_df['Value'] - feat_df['Season Avg']).round(2)
 
-            st.dataframe(feat_df, use_container_width=True, hide_index=True, height=320)
+            st.dataframe(feat_df, width='stretch', hide_index=True, height=320)
 
             st.markdown("<div style='margin-top:16px;'></div>", unsafe_allow_html=True)
             st.markdown('<div class="section-title">Key Risk Drivers</div>',
@@ -1062,7 +1062,7 @@ def main():
                         unsafe_allow_html=True)
             try:
                 fig = plot_shap_waterfall(model, X_latest)
-                st.pyplot(fig, use_container_width=True)
+                st.pyplot(fig, width='stretch')
                 plt.close()
             except Exception:
                 st.info("SHAP explanation unavailable for this record.")
@@ -1130,14 +1130,14 @@ def main():
             cm_named.index  = [arch_map[c] for c in cm_named.index]
             fig = plot_archetype_radar(archetype, cm_named)
             if fig:
-                st.pyplot(fig, use_container_width=True)
+                st.pyplot(fig, width='stretch')
                 plt.close()
 
         with col_bars:
             st.markdown('<div class="section-title">Risk Rate vs All Archetypes</div>',
                         unsafe_allow_html=True)
             fig = plot_risk_bars(archetype)
-            st.pyplot(fig, use_container_width=True)
+            st.pyplot(fig, width='stretch')
             plt.close()
 
         st.markdown("<div style='margin-top:24px;'></div>", unsafe_allow_html=True)
@@ -1162,7 +1162,7 @@ def main():
         same_arch = same_arch.rename(columns={
             'risk_rate': 'Risk Rate', 'appearances': 'Appearances', 'team': 'Team'
         })
-        st.dataframe(same_arch, use_container_width=True, height=280)
+        st.dataframe(same_arch, width='stretch', height=280)
 
     with tab4:
         st.markdown("<div style='margin-top:16px;'></div>", unsafe_allow_html=True)
@@ -1262,7 +1262,7 @@ def main():
                 p2: [round(row_b[f], 3) for f in FEATURES],
             })
             compare_df['Delta (A-B)'] = (compare_df[p1] - compare_df[p2]).round(3)
-            st.dataframe(compare_df, use_container_width=True, hide_index=True, height=330)
+            st.dataframe(compare_df, width='stretch', hide_index=True, height=330)
 
     with tab6:
         st.markdown("<div style='margin-top:16px;'></div>", unsafe_allow_html=True)
@@ -1305,7 +1305,7 @@ def main():
             else:
                 st.dataframe(
                     table_df[['Player', 'Team', 'Risk', 'RiskLevel', 'Confidence', 'PrevMinutes', 'RestDays', 'MatchesLast28d', 'FirstAction']],
-                    use_container_width=True,
+                    width='stretch',
                     height=320
                 )
 
@@ -1348,7 +1348,7 @@ def main():
             &nbsp;·&nbsp; IE University — AI: Machine Learning Foundations
         </div>
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
-            <span class="badge">XGBoost ROC-AUC 0.929 (Temporal)</span>
+            <span class="badge">XGBoost ROC-AUC 0.959 (Player Hold-Out)</span>
             <span class="badge">Decision Support + Scenario Lab</span>
             <span class="badge">Matchweek Alerts + Exports</span>
             <span class="badge">ACWR · Murray et al. 2017</span>

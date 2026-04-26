@@ -3,7 +3,6 @@ import numpy as np
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-import matplotlib.patches as mpatches
 import os
 import warnings
 warnings.filterwarnings('ignore')
@@ -11,7 +10,6 @@ warnings.filterwarnings('ignore')
 from sklearn.preprocessing import StandardScaler
 from sklearn.cluster       import KMeans
 from sklearn.metrics       import silhouette_score
-from sklearn.decomposition import PCA
 import umap.umap_ as umap
 
 INPUT_FILE  = "./data/player_match_features.csv"
@@ -34,13 +32,7 @@ CLUSTER_FEATURES = [
 
 RANDOM_STATE = 42
 N_CLUSTERS   = 4
-
-ARCHETYPE_COLORS = {
-    0: '#e74c3c',
-    1: '#3498db',
-    2: '#2ecc71',
-    3: '#f39c12',
-}
+USE_FIXED_K = False
 
 
 def load_and_prepare():
@@ -55,7 +47,7 @@ def load_and_prepare():
     print(f"Records for clustering: {len(df_clean):,}")
     print(f"Features: {CLUSTER_FEATURES}")
 
-    return df_clean, X_scaled, scaler
+    return df_clean, X_scaled
 
 
 def find_optimal_clusters(X_scaled, max_k=8):
@@ -103,6 +95,22 @@ def fit_kmeans(X_scaled, n_clusters):
     sil    = silhouette_score(X_scaled, labels, sample_size=2000, random_state=RANDOM_STATE)
     print(f"\nK-Means fitted: k={n_clusters}, silhouette={sil:.4f}")
     return km, labels
+
+
+def evaluate_stability(X_scaled, n_clusters, seeds=(7, 21, 42, 84, 168)):
+    scores = []
+    for seed in seeds:
+        km = KMeans(n_clusters=n_clusters, random_state=seed, n_init=20)
+        labels = km.fit_predict(X_scaled)
+        score = silhouette_score(X_scaled, labels, sample_size=2000, random_state=seed)
+        scores.append(score)
+
+    scores = np.array(scores)
+    print(
+        f"Stability check (silhouette across seeds): "
+        f"mean={scores.mean():.4f}, std={scores.std(ddof=0):.4f}, "
+        f"min={scores.min():.4f}, max={scores.max():.4f}"
+    )
 
 
 def fit_umap(X_scaled):
@@ -280,10 +288,20 @@ def save_player_archetypes(df_clean):
 
 
 if __name__ == "__main__":
-    df_clean, X_scaled, scaler = load_and_prepare()
+    df_clean, X_scaled = load_and_prepare()
 
-    best_k                     = find_optimal_clusters(X_scaled)
-    km, labels                 = fit_kmeans(X_scaled, N_CLUSTERS)
+    best_k = find_optimal_clusters(X_scaled)
+    selected_k = N_CLUSTERS if USE_FIXED_K else best_k
+    if USE_FIXED_K and N_CLUSTERS != best_k:
+        print(
+            f"\nUsing fixed k={N_CLUSTERS} (silhouette-optimal is k={best_k}) "
+            "for interpretability."
+        )
+    else:
+        print(f"\nUsing k={selected_k} for final clustering.")
+
+    km, labels = fit_kmeans(X_scaled, selected_k)
+    evaluate_stability(X_scaled, selected_k)
     embedding                  = fit_umap(X_scaled)
     df_clean, archetype_names  = label_archetypes(df_clean, labels)
 

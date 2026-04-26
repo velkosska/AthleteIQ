@@ -13,7 +13,7 @@ from sklearn.linear_model    import LogisticRegression
 from sklearn.ensemble        import RandomForestClassifier
 from sklearn.preprocessing   import StandardScaler
 from sklearn.pipeline        import Pipeline
-from sklearn.model_selection import StratifiedKFold, cross_val_predict
+from sklearn.model_selection import TimeSeriesSplit
 from sklearn.metrics         import (
     roc_auc_score, average_precision_score,
     roc_curve, precision_recall_curve,
@@ -33,14 +33,14 @@ os.makedirs(OUTPUT_PATH, exist_ok=True)
                                                      
                                                                     
 FEATURES = [
-    'pressures',
-    'duels',
-    'carries',
-    'minutes_played',
     'rest_index',
     'cumulative_load',
-    'performance_delta',
     'matches_last_28d',
+    'prev_minutes_played',
+    'prev_pressures',
+    'prev_duels',
+    'prev_carries',
+    'prev_performance_delta',
 ]
 
 TARGET            = 'high_risk'
@@ -52,6 +52,12 @@ TEMPORAL_CUTOFF   = '2019-01-01'
 def load_data():
     df            = pd.read_csv(INPUT_FILE)
     df['match_date'] = pd.to_datetime(df['match_date'])
+    missing_cols = [c for c in FEATURES if c not in df.columns]
+    if missing_cols:
+        raise ValueError(
+            "Dataset is missing pre-match features: "
+            f"{missing_cols}. Run `python data_pipeline.py` to regenerate `player_match_features.csv`."
+        )
     df_model      = df[FEATURES + [TARGET, 'player_name', 'match_date', 'season_name']].dropna()
     X             = df_model[FEATURES].values
     y             = df_model[TARGET].values
@@ -109,35 +115,42 @@ def build_models():
                                                                     
                                                                                
 
-def evaluate_models_cv(X, y, models):
-    print("\n--- Stratified K-Fold Cross-Validation ---")
-    cv      = StratifiedKFold(n_splits=CV_FOLDS, shuffle=True, random_state=RANDOM_STATE)
+def evaluate_models_cv(X, y, models, df_model):
+    print("\n--- Time-Based Cross-Validation (Expanding Window) ---")
+    # Keep strict chronology to avoid leakage across seasons/players.
+    sorted_idx = np.argsort(df_model['match_date'].values)
+    X_sorted = X[sorted_idx]
+    y_sorted = y[sorted_idx]
+    cv = TimeSeriesSplit(n_splits=CV_FOLDS)
     results = {}
 
     for name, model in models.items():
         print(f"Training: {name}")
+        y_prob = np.zeros_like(y_sorted, dtype=float)
 
-        y_prob = cross_val_predict(
-            model, X, y,
-            cv=cv,
-            method='predict_proba',
-            n_jobs=-1
-        )[:, 1]
+        for fold_idx, (train_idx, test_idx) in enumerate(cv.split(X_sorted), start=1):
+            print(f"  Fold {fold_idx}: train={len(train_idx):,}, test={len(test_idx):,}")
+            X_train, y_train = X_sorted[train_idx], y_sorted[train_idx]
+            X_test = X_sorted[test_idx]
+            X_tr_res, y_tr_res = apply_smote(X_train, y_train)
+            model.fit(X_tr_res, y_tr_res)
+            y_prob[test_idx] = model.predict_proba(X_test)[:, 1]
 
         y_pred               = (y_prob >= 0.5).astype(int)
-        fpr, tpr, _          = roc_curve(y, y_prob)
-        precision, recall, _ = precision_recall_curve(y, y_prob)
+        fpr, tpr, _          = roc_curve(y_sorted, y_prob)
+        precision, recall, _ = precision_recall_curve(y_sorted, y_prob)
 
         results[name] = {
             'y_prob':    y_prob,
             'y_pred':    y_pred,
-            'roc_auc':   roc_auc_score(y, y_prob),
-            'avg_prec':  average_precision_score(y, y_prob),
-            'brier':     brier_score_loss(y, y_prob),
+            'roc_auc':   roc_auc_score(y_sorted, y_prob),
+            'avg_prec':  average_precision_score(y_sorted, y_prob),
+            'brier':     brier_score_loss(y_sorted, y_prob),
             'fpr':       fpr,
             'tpr':       tpr,
             'precision': precision,
             'recall':    recall,
+            'y_true':    y_sorted,
         }
 
         print(f"  ROC-AUC:           {results[name]['roc_auc']:.4f}")
@@ -414,13 +427,13 @@ def train_final_model_and_shap(X, y):
 def save_results_summary(cv_results, temporal_results, y_cv, y_temporal):
     lines = [
         "=" * 60,
-        "AthleteIQ — Model Results Summary",
+        "AthleteIQ - Model Results Summary",
         "=" * 60,
         "",
         "EVALUATION APPROACH",
         "Two validation methods used:",
-        "  1. Stratified K-Fold CV — standard ML evaluation",
-        "  2. Temporal Hold-Out — train 2004-2018, test 2019-2024",
+        "  1. Time-based CV (expanding window) - leakage-safe evaluation",
+        "  2. Temporal Hold-Out - train 2004-2018, test 2019-2024",
         "     This is the honest evaluation for time-series data.",
         "     If temporal AUC is close to CV AUC, the model",
         "     generalizes to unseen future seasons without leakage.",
@@ -428,7 +441,7 @@ def save_results_summary(cv_results, temporal_results, y_cv, y_temporal):
         "NOTE ON TARGET VARIABLE",
         "  high_risk = 1 if ACWR > 1.3 (Murray et al. 2017)",
         "  ACWR is excluded from features to avoid circularity.",
-        "  Model predicts risk from raw match actions + schedule context.",
+        "  Model predicts risk from pre-match schedule context + lagged signals.",
         "=" * 60,
     ]
 
@@ -451,19 +464,23 @@ def save_results_summary(cv_results, temporal_results, y_cv, y_temporal):
 
     lines += [
         "",
-        "LEAKAGE CHECK",
+        "CV-TEMPORAL CONSISTENCY CHECK",
     ]
     for name in cv_results:
         cv_auc   = cv_results[name]['roc_auc']
         temp_auc = temporal_results[name]['roc_auc']
         delta    = cv_auc - temp_auc
-        verdict  = "PASS (< 0.05 drop)" if delta < 0.05 else "REVIEW (> 0.05 drop)"
-        lines.append(f"  {name}: CV={cv_auc:.4f} | Temporal={temp_auc:.4f} | Delta={delta:+.4f} | {verdict}")
+        abs_delta = abs(delta)
+        verdict  = "PASS (|delta| < 0.05)" if abs_delta < 0.05 else "REVIEW (|delta| >= 0.05)"
+        lines.append(
+            f"  {name}: CV={cv_auc:.4f} | Temporal={temp_auc:.4f} | "
+            f"Delta={delta:+.4f} | |Delta|={abs_delta:.4f} | {verdict}"
+        )
 
     summary = "\n".join(lines)
     print(summary)
 
-    with open(os.path.join(OUTPUT_PATH, 'results_summary.txt'), 'w') as f:
+    with open(os.path.join(OUTPUT_PATH, 'results_summary.txt'), 'w', encoding='utf-8') as f:
         f.write(summary)
 
 
@@ -474,7 +491,7 @@ if __name__ == "__main__":
     print("\n" + "=" * 60)
     print("Step 1: Cross-Validation")
     print("=" * 60)
-    cv_results = evaluate_models_cv(X, y, models)
+    cv_results = evaluate_models_cv(X, y, models, df_model)
 
     print("\n" + "=" * 60)
     print("Step 2: Temporal Validation")
@@ -484,18 +501,19 @@ if __name__ == "__main__":
     print("\n" + "=" * 60)
     print("Step 3: Plots")
     print("=" * 60)
-    plot_model_comparison(cv_results, y,
+    y_cv = next(iter(cv_results.values()))['y_true']
+    plot_model_comparison(cv_results, y_cv,
                           title_suffix='(Cross-Validation)',
                           filename='model_comparison_cv.png')
     plot_model_comparison(temporal_results, y_temporal,
                           title_suffix='(Temporal Hold-Out 2019-2024)',
                           filename='model_comparison_temporal.png')
     plot_temporal_vs_cv(cv_results, temporal_results)
-    plot_calibration(cv_results, y,
+    plot_calibration(cv_results, y_cv,
                      filename='calibration_cv.png')
     plot_calibration(temporal_results, y_temporal,
                      filename='calibration_temporal.png')
-    plot_confusion_matrices(cv_results, y,
+    plot_confusion_matrices(cv_results, y_cv,
                             filename='confusion_matrices_cv.png')
     plot_confusion_matrices(temporal_results, y_temporal,
                             filename='confusion_matrices_temporal.png')
@@ -505,7 +523,7 @@ if __name__ == "__main__":
     print("=" * 60)
     xgb_model, shap_values = train_final_model_and_shap(X, y)
 
-    save_results_summary(cv_results, temporal_results, y, y_temporal)
+    save_results_summary(cv_results, temporal_results, y_cv, y_temporal)
 
     print(f"\nAll outputs saved to {OUTPUT_PATH}/")
     print("Next: python clustering.py")

@@ -8,17 +8,17 @@
  
 | Model | CV ROC-AUC | Temporal ROC-AUC | Temporal AP | High-Risk Recall |
 |---|---|---|---|---|
-| Logistic Regression | 0.867 | 0.876 | 0.844 | 0.83 |
-| Random Forest | 0.913 | 0.893 | 0.840 | 0.87 |
-| **XGBoost** | **0.919** | **0.905** | **0.872** | **0.97** |
+| Logistic Regression | 0.733 | 0.884 | 0.847 | 0.82 |
+| Random Forest | 0.772 | 0.921 | 0.882 | 0.80 |
+| **XGBoost** | **0.777** | **0.929** | **0.905** | **0.93** |
  
-**Temporal validation:** trained on 2004–2018, tested on unseen 2019–2024 data. All models pass the leakage check (delta < 0.05), confirming the model generalizes to future seasons without overfitting.
+**Temporal validation:** trained on 2004–2018, tested on unseen 2019–2024 data. A CV-vs-temporal consistency check currently flags a notable gap (`|delta| > 0.05`) across models, so these scores should be interpreted with caution until split stability is improved.
  
 ---
  
 ## Overview
  
-AthleteIQ predicts high-risk workload windows for individual players using match-level event data. Rather than requiring GPS or training load sensors, the system derives physiological load proxies directly from StatsBomb event data — pressures, duels, carries, minutes played — and applies the Acute:Chronic Workload Ratio (ACWR) framework from sports science literature to label and predict injury risk.
+AthleteIQ predicts high-risk workload windows for individual players using pre-match snapshots built from historical event data. Rather than requiring GPS or training load sensors, the system derives physiological load proxies from StatsBomb data and applies the Acute:Chronic Workload Ratio (ACWR) framework from sports science literature to label and predict risk.
  
 The system consists of four components:
  
@@ -70,7 +70,7 @@ Risk threshold: `high_risk = 1 if ACWR > 1.3 else 0`
  
 Cite: Murray et al. (2017)
  
-**Important:** ACWR is used only to define the target variable. It is explicitly excluded from the model feature set to prevent circular prediction. The model predicts risk windows from raw match actions and schedule context alone.
+**Important:** ACWR is used only to define the target variable. It is explicitly excluded from the model feature set to prevent circular prediction. The model predicts risk windows from pre-match schedule context and lagged form signals only.
  
 ### Performance Delta
  
@@ -87,14 +87,14 @@ Cite: Malone et al. (2017)
  
 | Feature | Description |
 |---|---|
-| `pressures` | Defensive pressure actions per match |
-| `duels` | Physical duels per match |
-| `carries` | Ball carries per match |
-| `minutes_played` | Minutes on pitch |
 | `rest_index` | Days since last match |
 | `cumulative_load` | Total MLU since season start |
-| `performance_delta` | Output vs rolling season average |
 | `matches_last_28d` | Schedule density over last 28 days |
+| `prev_minutes_played` | Minutes from previous match |
+| `prev_pressures` | Pressures from previous match |
+| `prev_duels` | Duels from previous match |
+| `prev_carries` | Carries from previous match |
+| `prev_performance_delta` | Previous-match form delta vs rolling average |
  
 ### Class Imbalance
  

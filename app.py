@@ -312,8 +312,8 @@ MODEL_PATH = "./outputs/xgb_model.json"
 RESULTS_PATH = "./outputs/results_summary.txt"
 
 FEATURES = [
-    'pressures', 'duels', 'carries', 'minutes_played',
-    'rest_index', 'cumulative_load', 'performance_delta', 'matches_last_28d',
+    'rest_index', 'cumulative_load', 'matches_last_28d',
+    'prev_minutes_played', 'prev_pressures', 'prev_duels', 'prev_carries', 'prev_performance_delta',
 ]
 
 CLUSTER_FEATURES = [
@@ -421,6 +421,12 @@ FEATURED_DEMO_PLAYERS = [
 def load_data():
     df = pd.read_csv(DATA_PATH)
     df['match_date'] = pd.to_datetime(df['match_date'])
+    missing_cols = [c for c in FEATURES if c not in df.columns]
+    if missing_cols:
+        raise ValueError(
+            "Dataset is missing required pre-match features: "
+            f"{missing_cols}. Run `python data_pipeline.py` and then `python models.py`."
+        )
     return df
 
 @st.cache_resource
@@ -438,8 +444,13 @@ def load_model_metrics():
     }
     if not os.path.exists(RESULTS_PATH):
         return metrics
-    with open(RESULTS_PATH, "r", encoding="utf-8") as f:
-        txt = f.read()
+    try:
+        with open(RESULTS_PATH, "r", encoding="utf-8") as f:
+            txt = f.read()
+    except UnicodeDecodeError:
+        # Backward compatibility with Windows-encoded summaries.
+        with open(RESULTS_PATH, "r", encoding="cp1252", errors="replace") as f:
+            txt = f.read()
 
     xgb_section = re.search(
         r"XGBoost(.*?)(?:\n[A-Z][^\n]*\nROC-AUC:|\Z)",
@@ -508,17 +519,17 @@ def generate_recommendations(player_row):
     recs = []
     rest_days = player_row.get('rest_index', np.nan)
     m28 = player_row.get('matches_last_28d', np.nan)
-    mins = player_row.get('minutes_played', np.nan)
+    mins = player_row.get('prev_minutes_played', np.nan)
     cum = player_row.get('cumulative_load', np.nan)
     acwr = player_row.get('acwr', np.nan)
-    perf = player_row.get('performance_delta', np.nan)
+    perf = player_row.get('prev_performance_delta', np.nan)
 
     if pd.notna(rest_days) and rest_days <= 3:
         recs.append("Increase recovery window before next start; current rest is in congestion zone.")
     if pd.notna(m28) and m28 >= 4:
         recs.append("Consider rotation in next fixture block; recent match density is elevated.")
     if pd.notna(mins) and mins >= 80:
-        recs.append("Cap next match minutes (for example 55-70) to reduce acute load spike.")
+        recs.append("Cap projected next-match minutes (for example 55-70) to reduce acute load spike.")
     if pd.notna(acwr) and acwr >= 1.3:
         recs.append("Prioritize load deloading this week; ACWR is above high-risk threshold.")
     if pd.notna(cum) and cum >= 5000:
@@ -715,7 +726,11 @@ def plot_risk_bars(current_archetype):
 
 
 def main():
-    df         = load_data()
+    try:
+        df = load_data()
+    except ValueError as exc:
+        st.error(str(exc))
+        st.stop()
     model      = load_model()
     model_metrics = load_model_metrics()
     km, scaler = fit_clustering(df)
@@ -957,7 +972,7 @@ def main():
         latest_acute = latest.get('acute_load_7d', np.nan)
 
         m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Latest ACWR",
+        m1.metric("Pre-match ACWR proxy",
                   f"{latest_acwr:.2f}" if pd.notna(latest_acwr) else "N/A",
                   delta="above threshold" if pd.notna(latest_acwr) and latest_acwr > 1.3 else "within range",
                   delta_color="inverse")
@@ -1002,7 +1017,7 @@ def main():
         col_left, col_right = st.columns([1, 1.6])
 
         with col_left:
-            st.markdown('<div class="section-title">Feature Values — Latest Match</div>',
+            st.markdown('<div class="section-title">Feature Values — Pre-Match Snapshot</div>',
                         unsafe_allow_html=True)
 
             feat_df = pd.DataFrame({
@@ -1071,7 +1086,7 @@ def main():
                 f"""
                 <div class="insight-box"><p>
                     <strong>Prediction confidence:</strong> {confidence_label}.<br>
-                    <strong>Data quality:</strong> {missing_features} missing feature(s) in latest row.
+                    <strong>Data quality:</strong> {missing_features} missing feature(s) in pre-match snapshot.
                 </p></div>
                 """,
                 unsafe_allow_html=True
@@ -1155,13 +1170,13 @@ def main():
         st.caption("Adjust key workload inputs and estimate pre-match risk impact.")
 
         s1, s2, s3, s4 = st.columns(4)
-        sim_minutes = s1.slider("Minutes", min_value=0, max_value=120, value=int(np.clip(latest['minutes_played'], 0, 120)))
+        sim_minutes = s1.slider("Previous match minutes", min_value=0, max_value=120, value=int(np.clip(latest['prev_minutes_played'], 0, 120)))
         sim_rest = s2.slider("Rest days", min_value=0, max_value=14, value=int(np.clip(latest.get('rest_index', 3) if pd.notna(latest.get('rest_index', np.nan)) else 3, 0, 14)))
         sim_m28 = s3.slider("Matches last 28d", min_value=0, max_value=8, value=int(np.clip(latest.get('matches_last_28d', 2), 0, 8)))
         sim_cum = s4.slider("Cumulative load", min_value=0, max_value=9000, value=int(np.clip(latest.get('cumulative_load', 0), 0, 9000)), step=50)
 
         sim_row = latest.copy()
-        sim_row['minutes_played'] = sim_minutes
+        sim_row['prev_minutes_played'] = sim_minutes
         sim_row['rest_index'] = sim_rest
         sim_row['matches_last_28d'] = sim_m28
         sim_row['cumulative_load'] = sim_cum
@@ -1190,7 +1205,7 @@ def main():
     with tab5:
         st.markdown("<div style='margin-top:16px;'></div>", unsafe_allow_html=True)
         st.markdown('<div class="section-title">Side-by-Side Risk Comparison</div>', unsafe_allow_html=True)
-        st.caption("Compare latest-match risk and load profile between two players in the same season.")
+        st.caption("Compare pre-match risk and load profile between two players in the same season.")
 
         cmp_col1, cmp_col2 = st.columns(2)
         with cmp_col1:
@@ -1252,7 +1267,7 @@ def main():
     with tab6:
         st.markdown("<div style='margin-top:16px;'></div>", unsafe_allow_html=True)
         st.markdown('<div class="section-title">Automated Matchweek Risk Board</div>', unsafe_allow_html=True)
-        st.caption("Ranks players by latest predicted risk in the selected season and provides first-action guidance.")
+        st.caption("Ranks players by pre-match predicted risk in the selected season and provides first-action guidance.")
 
         season_df = df[df['season_name'] == season].copy()
         alert_df = build_matchweek_alerts(season_df, model)
@@ -1271,14 +1286,14 @@ def main():
 
             display_cols = [
                 'player_name', 'team_name', 'risk_pct', 'risk_level',
-                'confidence', 'minutes_played', 'rest_index', 'matches_last_28d', 'recommendation'
+                'confidence', 'prev_minutes_played', 'rest_index', 'matches_last_28d', 'recommendation'
             ]
             table_df = high_alerts.rename(columns={
                 'player_name': 'Player',
                 'team_name': 'Team',
                 'risk_level': 'RiskLevel',
                 'confidence': 'Confidence',
-                'minutes_played': 'Minutes',
+                'prev_minutes_played': 'PrevMinutes',
                 'rest_index': 'RestDays',
                 'matches_last_28d': 'MatchesLast28d',
                 'recommendation': 'FirstAction'
@@ -1289,7 +1304,7 @@ def main():
                 st.success("No players currently exceed the selected threshold.")
             else:
                 st.dataframe(
-                    table_df[['Player', 'Team', 'Risk', 'RiskLevel', 'Confidence', 'Minutes', 'RestDays', 'MatchesLast28d', 'FirstAction']],
+                    table_df[['Player', 'Team', 'Risk', 'RiskLevel', 'Confidence', 'PrevMinutes', 'RestDays', 'MatchesLast28d', 'FirstAction']],
                     use_container_width=True,
                     height=320
                 )
@@ -1298,7 +1313,7 @@ def main():
             export_df['risk_probability'] = (export_df['risk_probability'] * 100).round(2)
             export_df = export_df[[
                 'player_name', 'team_name', 'season_name', 'risk_probability',
-                'risk_level', 'confidence', 'minutes_played', 'rest_index',
+                'risk_level', 'confidence', 'prev_minutes_played', 'rest_index',
                 'matches_last_28d', 'recommendation'
             ]]
             csv_bytes = export_df.to_csv(index=False).encode('utf-8')
@@ -1333,7 +1348,7 @@ def main():
             &nbsp;·&nbsp; IE University — AI: Machine Learning Foundations
         </div>
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
-            <span class="badge">XGBoost ROC-AUC 0.917</span>
+            <span class="badge">XGBoost ROC-AUC 0.929 (Temporal)</span>
             <span class="badge">Decision Support + Scenario Lab</span>
             <span class="badge">Matchweek Alerts + Exports</span>
             <span class="badge">ACWR · Murray et al. 2017</span>

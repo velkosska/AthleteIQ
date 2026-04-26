@@ -75,9 +75,38 @@ LOAD_WEIGHTS = {
 ACWR_HIGH_RISK_THRESHOLD = 1.3
 
 
+def validate_data_source():
+    base_path = Path(STATSBOMB_DATA_PATH)
+    matches_path = base_path / "matches"
+    events_path = base_path / "events"
+    lineups_path = base_path / "lineups"
+
+    if not base_path.exists():
+        raise FileNotFoundError(
+            f"StatsBomb data folder not found at {base_path.resolve()}.\n"
+            "Expected open-data JSON files under ./open-data/data."
+        )
+
+    required_paths = [matches_path, events_path, lineups_path]
+    missing = [str(p) for p in required_paths if not p.exists()]
+    if missing:
+        raise FileNotFoundError(
+            "StatsBomb data folders are missing:\n"
+            f"  {chr(10).join(missing)}\n"
+            "Make sure the StatsBomb open-data repository is downloaded into ./open-data."
+        )
+
+    sample_match_files = list(matches_path.rglob("*.json"))
+    if len(sample_match_files) == 0:
+        raise FileNotFoundError(
+            "No match JSON files were found under ./open-data/data/matches.\n"
+            "The open-data folder appears empty or incomplete."
+        )
+
+
 def load_matches(competition_id: int, season_id: int) -> pd.DataFrame:
     path = Path(STATSBOMB_DATA_PATH) / "matches" / str(competition_id) / f"{season_id}.json"
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         matches = json.load(f)
     df = pd.json_normalize(matches)
     df['season_id']      = season_id
@@ -89,14 +118,14 @@ def load_matches(competition_id: int, season_id: int) -> pd.DataFrame:
 
 def load_events(match_id: int) -> pd.DataFrame:
     path = Path(STATSBOMB_DATA_PATH) / "events" / f"{match_id}.json"
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         events = json.load(f)
     return pd.json_normalize(events)
 
 
 def load_lineups(match_id: int) -> pd.DataFrame:
     path = Path(STATSBOMB_DATA_PATH) / "lineups" / f"{match_id}.json"
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         lineups = json.load(f)
     rows = []
     for team in lineups:
@@ -244,10 +273,28 @@ def compute_performance_delta(player_df):
     return df
 
 
+def add_prematch_features(player_df):
+    """
+    Build pre-match feature snapshots using only information known
+    before kickoff of the current match.
+    """
+    df = player_df.sort_values('match_date').copy()
+
+    # Lagged form/workload proxies from the previous completed match.
+    df['prev_minutes_played'] = df['minutes_played'].shift(1)
+    df['prev_pressures'] = df['pressures'].shift(1)
+    df['prev_duels'] = df['duels'].shift(1)
+    df['prev_carries'] = df['carries'].shift(1)
+    df['prev_performance_delta'] = df['performance_delta'].shift(1)
+
+    return df
+
+
 def run_pipeline():
     print("=" * 60)
     print("AthleteIQ — Data Pipeline (Multi-Competition)")
     print("=" * 60)
+    validate_data_source()
 
     all_player_matches = []
     total_competitions = len(TARGET_COMPETITIONS)
@@ -282,6 +329,12 @@ def run_pipeline():
                     continue
 
     print(f"\nCombining all records...")
+    if len(all_player_matches) == 0:
+        raise RuntimeError(
+            "No player-match records were extracted. "
+            "All configured seasons were skipped. "
+            "Verify that StatsBomb open-data files exist in ./open-data/data."
+        )
     df = pd.concat(all_player_matches, ignore_index=True)
     print(f"  Raw records: {len(df):,}")
 
@@ -302,6 +355,7 @@ def run_pipeline():
             continue
         player_data = engineer_acwr_features(player_data)
         player_data = compute_performance_delta(player_data)
+        player_data = add_prematch_features(player_data)
         processed.append(player_data)
 
     df_final = pd.concat(processed, ignore_index=True)
